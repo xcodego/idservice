@@ -96,12 +96,12 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/idservice .
 
 FROM gcr.io/distroless/static
 COPY --from=build /out/idservice /idservice
-EXPOSE 9090
+EXPOSE 9212
 ENTRYPOINT ["/idservice"]
 ```
 4 台宿主机分别运行（注意每台指定不同 `IDSERVICE_WORKER_ID`）：
 ```bash
-docker run -d --name idservice -p 9090:9090 \
+docker run -d --name idservice -p 9212:9212 \
   -e IDSERVICE_WORKER_ID=1 \
   --restart unless-stopped \
   idservice:latest
@@ -131,10 +131,10 @@ spec:
         - name: idservice
           image: idservice:latest
           ports:
-            - containerPort: 9090
+            - containerPort: 9212
           env:
             - name: IDSERVICE_ADDR
-              value: ":9090"
+              value: ":9212"
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -167,10 +167,10 @@ import (
 
 func main() {
 	addrs := []string{
-		"10.0.0.1:9090",
-		"10.0.0.2:9090",
-		"10.0.0.3:9090",
-		"10.0.0.4:9090",
+		"10.0.0.1:9212",
+		"10.0.0.2:9212",
+		"10.0.0.3:9212",
+		"10.0.0.4:9212",
 	}
 
 	// 默认开启本地缓存(余量 < 500000 时异步补货)、最大重试 4 次、单次 RPC 超时 1s
