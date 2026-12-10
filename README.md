@@ -9,7 +9,7 @@
 ### 核心特性
 - **固定 16 位数字**：ID 范围为 `1,000,000,000,000,000` ~ `9,007,199,254,740,991`（即 `2^53 - 1`），严格 16 位。
 - **JavaScript 安全**：所有 ID 都 <= `Number.MAX_SAFE_INTEGER`，JS / TS 前端无需 BigInt 或字符串即可精确处理。
-- **约 50 年不重号**：固定纪元 `2026-01-01 00:00:00 UTC`，最大支持 **约 50.03 年**（`1,578,706,477` 秒）。
+- **约 50 年不重号**：固定纪元 `2026-12-01 00:00:00 UTC`，最大支持 **约 50.03 年**（`1,578,706,477` 秒）。
 - **4 节点部署**：`worker_id` 范围为 **`1 ~ 4`**，支持命令行参数、环境变量或 Kubernetes StatefulSet `POD_NAME` 自动解析。
 - **时钟回拨保护**：<= 5 秒回拨自动等待追平；> 5 秒回拨或超出时间跨度返回错误，杜绝重号。
 - **启动 5 秒预热保护**：服务启动后前 5 秒内，`Id` 一律返回 `-1`、`Ids` 一律返回 `[-1]`（无 gRPC 错误），既可用于健康检查确认进程存活，也可防止容器同秒重启导致重号。
@@ -19,7 +19,7 @@
 ```text
 ID = 10^15 + (relSec * 4 + (workerID - 1)) * 1_268_000 + seq
 ```
-- `relSec`：相对 `2026-01-01 00:00:00 UTC` 的秒数（`0 ~ 1,578,706,476`）
+- `relSec`：相对 `2026-12-01 00:00:00 UTC` 的秒数（`0 ~ 1,578,706,476`）
 - `workerID`：机器编号（`1 ~ 4`，内部映射为槽位 `0 ~ 3`）
 - `seq`：单机每秒序列号（`0 ~ 1,267,999`）
 
@@ -170,12 +170,8 @@ func main() {
 		"10.0.0.4:9090",
 	}
 
-	cli, err := sdk.NewClient(
-		addrs,
-		sdk.WithLocalCache(1000, 300),    // 每次预取 1000 个，余量 < 300 时异步补货（默认开启）
-		sdk.WithMaxRetries(4),            // 故障或命中预热节点(-1)时最多尝试 4 次
-		sdk.WithRPCTimeout(time.Second),  // 单次 RPC 默认超时
-	)
+	// 默认开启本地缓存(余量 < 500000 时异步补货)、最大重试 4 次、单次 RPC 超时 1s
+	cli, err := sdk.NewClient(addrs)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -200,9 +196,9 @@ func main() {
 ```
 
 ### 可选配置（`sdk.Option`）
-- `sdk.WithLocalCache(batchSize, lowWater)`：开启/调整本地缓存批量大小与低水位阈值（默认 `1000, 300`）。
+- `sdk.WithLocalCache(lowWater)`：开启/调整本地缓存量，余量少于 `lowWater` 时每次异步补货 `10000` 个（默认 `500000`）。
 - `sdk.WithoutLocalCache()`：关闭本地缓存，每次 `Id(ctx)` 直接走 gRPC。
-- `sdk.WithMaxRetries(n)`：设置网络异常或命中 `-1` 预热节点时的最大尝试次数（默认 `3`）。
+- `sdk.WithMaxRetries(n)`：设置网络异常或命中 `-1` 预热节点时的最大尝试次数（默认 `4`）。
 - `sdk.WithRPCTimeout(d)`：设置单次 RPC 默认超时（默认 `1s`）。
 - `sdk.WithDialOptions(opts...)`：追加自定义 `grpc.DialOption`（如 TLS 凭证）。
 

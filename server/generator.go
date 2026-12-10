@@ -33,8 +33,8 @@ const (
 	MaxBatchSize = 10000
 )
 
-// DefaultEpoch 固定纪元：2026-01-01 00:00:00 UTC（写死在代码中，防止误改导致重号）。
-var DefaultEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+// DefaultEpoch 固定纪元：2026-12-01 00:00:00 UTC（写死在代码中，防止误改导致重号）。
+var DefaultEpoch = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 var (
 	ErrInvalidWorkerID   = errors.New("worker_id must be in range [1, 4]")

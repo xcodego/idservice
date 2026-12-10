@@ -160,7 +160,7 @@ func TestClientAllNodesWarmingUpReturnsError(t *testing.T) {
 	nodes := startCluster(t, 2, 5*time.Second)
 	addrs := []string{nodes[0].addr, nodes[1].addr}
 
-	cli, err := sdk.NewClient(addrs, sdk.WithLocalCache(10, 3), sdk.WithMaxRetries(2))
+	cli, err := sdk.NewClient(addrs, sdk.WithLocalCache(10), sdk.WithMaxRetries(2))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestClientLocalCacheConcurrent(t *testing.T) {
 		addrs[i] = n.addr
 	}
 
-	cli, err := sdk.NewClient(addrs, sdk.WithLocalCache(200, 60))
+	cli, err := sdk.NewClient(addrs, sdk.WithLocalCache(200))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

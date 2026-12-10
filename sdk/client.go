@@ -17,9 +17,9 @@ import (
 
 const (
 	defaultRPCTimeout    = time.Second
-	defaultMaxRetries    = 3
-	defaultCacheBatch    = 1000
-	defaultCacheLowWater = 300
+	defaultMaxRetries    = 4
+	defaultCacheLowWater = 500000
+	maxRPCBatchSize      = 10000
 	notReadyID           = int64(-1)
 )
 
@@ -35,7 +35,6 @@ type clientConfig struct {
 	rpcTimeout    time.Duration
 	maxRetries    int
 	enableCache   bool
-	cacheBatch    int
 	cacheLowWater int
 	dialOptions   []grpc.DialOption
 }
@@ -52,7 +51,7 @@ func WithRPCTimeout(d time.Duration) Option {
 	}
 }
 
-// WithMaxRetries 设置故障重试最大尝试次数（默认 3 次，含首次调用）。
+// WithMaxRetries 设置故障重试最大尝试次数（默认 4 次，含首次调用）。
 func WithMaxRetries(n int) Option {
 	return func(c *clientConfig) {
 		if n >= 1 {
@@ -62,12 +61,9 @@ func WithMaxRetries(n int) Option {
 }
 
 // WithLocalCache 启用本地批量预取缓存，Id 优先从本地内存获取并在余量低于 lowWater 时异步补货。
-func WithLocalCache(batchSize, lowWater int) Option {
+func WithLocalCache(lowWater int) Option {
 	return func(c *clientConfig) {
 		c.enableCache = true
-		if batchSize > 0 {
-			c.cacheBatch = batchSize
-		}
 		if lowWater > 0 {
 			c.cacheLowWater = lowWater
 		}
@@ -113,17 +109,10 @@ func NewClient(addrs []string, opts ...Option) (*Client, error) {
 		rpcTimeout:    defaultRPCTimeout,
 		maxRetries:    defaultMaxRetries,
 		enableCache:   true,
-		cacheBatch:    defaultCacheBatch,
 		cacheLowWater: defaultCacheLowWater,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
-	}
-	if cfg.cacheLowWater >= cfg.cacheBatch {
-		cfg.cacheLowWater = cfg.cacheBatch / 2
-		if cfg.cacheLowWater < 1 {
-			cfg.cacheLowWater = 1
-		}
 	}
 
 	scheme := fmt.Sprintf("idservice-static-%d", resolverSeq.Add(1))
@@ -177,7 +166,7 @@ func NewClient(addrs []string, opts ...Option) (*Client, error) {
 	if cfg.enableCache {
 		bgCtx, cancel := context.WithCancel(context.Background())
 		c.cancelBg = cancel
-		c.cacheCh = make(chan int64, cfg.cacheBatch*2)
+		c.cacheCh = make(chan int64, cfg.cacheLowWater+maxRPCBatchSize)
 		c.refillCh = make(chan struct{}, 1)
 		c.bgWg.Add(1)
 		go c.refillLoop(bgCtx)
@@ -322,7 +311,7 @@ func (c *Client) refillLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-c.refillCh:
-			if len(c.cacheCh) >= c.cfg.cacheBatch {
+			if len(c.cacheCh) >= c.cfg.cacheLowWater {
 				continue
 			}
 			_ = c.refillSync(ctx)
@@ -334,20 +323,28 @@ func (c *Client) refillSync(ctx context.Context) error {
 	c.refillMu.Lock()
 	defer c.refillMu.Unlock()
 
-	if len(c.cacheCh) >= c.cfg.cacheBatch {
-		return nil
-	}
+	for len(c.cacheCh) < c.cfg.cacheLowWater {
+		if err := ctx.Err(); err != nil {
+			if len(c.cacheCh) > 0 {
+				return nil
+			}
+			return err
+		}
 
-	ids, err := c.Ids(ctx, int32(c.cfg.cacheBatch))
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		select {
-		case c.cacheCh <- id:
-		default:
-			// 缓冲已满，直接返回
-			return nil
+		ids, err := c.Ids(ctx, maxRPCBatchSize)
+		if err != nil {
+			if len(c.cacheCh) > 0 {
+				return nil
+			}
+			return err
+		}
+		for _, id := range ids {
+			select {
+			case c.cacheCh <- id:
+			default:
+				// 缓冲已满，直接返回
+				return nil
+			}
 		}
 	}
 	return nil

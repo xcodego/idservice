@@ -192,8 +192,8 @@ func BenchmarkNextID(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		if _, err := g.NextID(); err != nil {
 			b.Fatal(err)
 		}
