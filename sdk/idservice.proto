@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package idservice.v1;
+
+option go_package = "idservice/sdk";
+
+service IDService {
+  // Id 获取单个 16 位固定长度 ID
+  rpc Id(NextIDRequest) returns (NextIDResponse);
+
+  // Ids 批量获取 16 位固定长度 ID（count 范围 1 ~ 10000）
+  rpc Ids(BatchNextIDRequest) returns (BatchNextIDResponse);
+}
+
+message NextIDRequest {}
+
+message NextIDResponse {
+  int64 id = 1;
+}
+
+message BatchNextIDRequest {
+  int32 count = 1;
+}
+
+message BatchNextIDResponse {
+  repeated int64 ids = 1;
+}
