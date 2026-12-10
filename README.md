@@ -64,12 +64,12 @@ BenchmarkNextID-10    21112604    743.2 ns/op    0 B/op    0 allocs/op
 服务不使用配置文件，全部通过**命令行参数**与**环境变量**配置。
 
 ### 配置项与优先级
-`worker_id` 解析优先级：**`-worker-id` 参数 > `IDSERVICE_WORKER_ID` 环境变量 > `POD_NAME` 环境变量**（未设置或超出 `1~4` 时拒绝启动）。
+`worker_id` 解析优先级：**`-worker-id` 参数 > `IDSERVICE_WORKER_ID` 环境变量 > `POD_NAME` 环境变量 > 默认值 `1`**（显式设置但超出 `1~4` 时拒绝启动）。
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `-addr` | `IDSERVICE_ADDR` | `:9090` | gRPC 监听地址 |
-| `-worker-id` | `IDSERVICE_WORKER_ID` | 必填（或由 `POD_NAME` 推导） | 机器编号，必须为 `1`、`2`、`3`、`4` |
+| `-addr` | `IDSERVICE_ADDR` | `:9212` | gRPC 监听地址 |
+| `-worker-id` | `IDSERVICE_WORKER_ID` | `1`（或由 `POD_NAME` 推导） | 机器编号，必须为 `1`、`2`、`3`、`4` |
 | - | `POD_NAME` | - | StatefulSet Pod 名（如 `idservice-1` ~ `idservice-4` 直接对应 `worker_id=1~4`） |
 | `-shutdown-timeout` | `IDSERVICE_SHUTDOWN_TIMEOUT` | `10s` | `SIGINT`/`SIGTERM` 优雅退出超时 |
 
@@ -77,10 +77,13 @@ BenchmarkNextID-10    21112604    743.2 ns/op    0 B/op    0 allocs/op
 ```bash
 go build -o idservice .
 
+# 不传任何参数直接启动（默认监听 :9212，worker_id=1）
+./idservice
+
 # 机器 1
-./idservice -addr :9090 -worker-id 1
+./idservice -addr :9212 -worker-id 1
 # 或通过环境变量
-IDSERVICE_ADDR=:9090 IDSERVICE_WORKER_ID=1 ./idservice
+IDSERVICE_ADDR=:9212 IDSERVICE_WORKER_ID=1 ./idservice
 ```
 
 ### 方式二：Docker 部署

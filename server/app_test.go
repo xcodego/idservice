@@ -1,4 +1,4 @@
-package main
+package server
 
 import "testing"
 
@@ -19,7 +19,7 @@ func TestResolveWorkerID(t *testing.T) {
 		{name: "pod 5 out of range", podName: "idservice-5", wantErr: true},
 		{name: "pod invalid format", podName: "idservice", wantErr: true},
 		{name: "pod non-numeric suffix", podName: "idservice-abc", wantErr: true},
-		{name: "missing all", wantErr: true},
+		{name: "missing all defaults to 1", want: 1},
 		{name: "flag zero invalid", flagVal: "0", wantErr: true},
 	}
 
