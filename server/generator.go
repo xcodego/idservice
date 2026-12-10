@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 const (
@@ -110,20 +112,48 @@ func (g *Generator) nextLocked() (int64, error) {
 	if nowSec < g.lastSec {
 		diff := g.lastSec - nowSec
 		if diff > MaxClockBackwardSec {
+			Logger.Error("clock moved backwards beyond tolerance",
+				zap.Int64("worker_id", g.workerID),
+				zap.Int64("last_sec", g.lastSec),
+				zap.Int64("now_sec", nowSec),
+				zap.Int64("diff_sec", diff),
+				zap.Int64("max_tolerance_sec", MaxClockBackwardSec),
+			)
 			return 0, fmt.Errorf("%w: moved back %d seconds", ErrClockMovedBack, diff)
 		}
+		Logger.Warn("clock moved backwards, waiting for recovery",
+			zap.Int64("worker_id", g.workerID),
+			zap.Int64("last_sec", g.lastSec),
+			zap.Int64("now_sec", nowSec),
+			zap.Int64("diff_sec", diff),
+		)
 		nowSec = g.waitUntilSec(g.lastSec)
 	}
 
 	if nowSec >= MaxSeconds {
+		Logger.Error("timestamp exceeded capacity",
+			zap.Int64("worker_id", g.workerID),
+			zap.Int64("now_sec", nowSec),
+			zap.Int64("max_seconds", MaxSeconds),
+		)
 		return 0, ErrTimestampOverflow
 	}
 
 	if nowSec == g.lastSec {
 		g.seq++
 		if g.seq >= MaxSeqPerSec {
+			Logger.Warn("sequence exhausted for current second, waiting for next second",
+				zap.Int64("worker_id", g.workerID),
+				zap.Int64("sec", g.lastSec),
+				zap.Int64("max_seq_per_sec", MaxSeqPerSec),
+			)
 			nowSec = g.waitUntilSec(g.lastSec + 1)
 			if nowSec >= MaxSeconds {
+				Logger.Error("timestamp exceeded capacity after sequence rollover",
+					zap.Int64("worker_id", g.workerID),
+					zap.Int64("now_sec", nowSec),
+					zap.Int64("max_seconds", MaxSeconds),
+				)
 				return 0, ErrTimestampOverflow
 			}
 			g.lastSec = nowSec

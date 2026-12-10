@@ -1,17 +1,21 @@
 package main
 
 import (
-	"log"
+	"go.uber.org/zap"
 
 	"idservice/server"
 )
 
 func main() {
+	defer func() {
+		_ = server.Logger.Sync()
+	}()
+
 	cfg, err := server.LoadConfig()
 	if err != nil {
-		log.Fatalf("load config failed: %v", err)
+		server.Logger.Fatal("load config failed", zap.Error(err))
 	}
 	if err := server.Run(cfg); err != nil {
-		log.Fatalf("idservice exited with error: %v", err)
+		server.Logger.Fatal("idservice exited with error", zap.Error(err))
 	}
 }

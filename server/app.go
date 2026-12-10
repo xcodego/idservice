@@ -3,7 +3,6 @@ package server
 import (
 	"flag"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"os/signal"
@@ -12,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 )
@@ -44,24 +44,42 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("resolve worker_id: %w", err)
 	}
 
-	return Config{
+	cfg := Config{
 		Addr:            *addr,
 		WorkerID:        workerID,
 		ShutdownTimeout: *shutdownTimeout,
-	}, nil
+	}
+	Logger.Info("config loaded",
+		zap.String("addr", cfg.Addr),
+		zap.Int64("worker_id", cfg.WorkerID),
+		zap.Duration("shutdown_timeout", cfg.ShutdownTimeout),
+		zap.String("env_addr", os.Getenv("IDSERVICE_ADDR")),
+		zap.String("env_worker_id", os.Getenv("IDSERVICE_WORKER_ID")),
+		zap.String("pod_name", os.Getenv("POD_NAME")),
+	)
+	return cfg, nil
 }
 
 // Run 启动 gRPC 发号服务，并阻塞直到收到退出信号或服务异常。
 func Run(cfg Config) error {
 	gen, err := NewGenerator(cfg.WorkerID)
 	if err != nil {
+		Logger.Error("init generator failed", zap.Int64("worker_id", cfg.WorkerID), zap.Error(err))
 		return fmt.Errorf("init generator: %w", err)
 	}
+	Logger.Info("generator initialized",
+		zap.Int64("worker_id", cfg.WorkerID),
+		zap.Time("epoch", DefaultEpoch),
+		zap.Int64("max_seq_per_sec", MaxSeqPerSec),
+		zap.Int("max_batch_size", MaxBatchSize),
+	)
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
+		Logger.Error("tcp listen failed", zap.String("addr", cfg.Addr), zap.Error(err))
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
+	Logger.Info("tcp listener created", zap.String("addr", lis.Addr().String()))
 
 	gs := grpc.NewServer(
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
@@ -73,8 +91,13 @@ func Run(cfg Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("idservice started: addr=%s worker_id=%d warmup=%s", cfg.Addr, cfg.WorkerID, DefaultWarmupDuration)
+		Logger.Info("idservice started",
+			zap.String("addr", lis.Addr().String()),
+			zap.Int64("worker_id", cfg.WorkerID),
+			zap.Duration("warmup", DefaultWarmupDuration),
+		)
 		if serveErr := gs.Serve(lis); serveErr != nil {
+			Logger.Error("gRPC serve exited with error", zap.Error(serveErr))
 			errCh <- serveErr
 		}
 	}()
@@ -85,7 +108,10 @@ func Run(cfg Config) error {
 
 	select {
 	case sig := <-sigCh:
-		log.Printf("received signal %s, shutting down gracefully...", sig)
+		Logger.Info("received exit signal, shutting down gracefully",
+			zap.String("signal", sig.String()),
+			zap.Duration("timeout", cfg.ShutdownTimeout),
+		)
 		gracefulStop(gs, cfg.ShutdownTimeout)
 		return nil
 	case serveErr := <-errCh:
@@ -101,9 +127,9 @@ func gracefulStop(gs *grpc.Server, timeout time.Duration) {
 	}()
 	select {
 	case <-done:
-		log.Println("idservice stopped gracefully")
+		Logger.Info("idservice stopped gracefully")
 	case <-time.After(timeout):
-		log.Printf("graceful shutdown timed out after %s, forcing stop", timeout)
+		Logger.Warn("graceful shutdown timed out, forcing stop", zap.Duration("timeout", timeout))
 		gs.Stop()
 	}
 }
@@ -163,7 +189,12 @@ func envDurationOrDefault(key string, fallback time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "invalid %s=%q, using default %s: %v\n", key, v, fallback, err)
+		Logger.Warn("invalid duration env, using default",
+			zap.String("env", key),
+			zap.String("value", v),
+			zap.Duration("default", fallback),
+			zap.Error(err),
+		)
 		return fallback
 	}
 	return d

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"time"
 
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	"idservice/sdk"
@@ -63,30 +65,77 @@ func (s *GRPCServer) isWarmingUp() bool {
 	return s.warmup > 0 && s.nowFunc().Before(s.readyAt)
 }
 
+func peerAddr(ctx context.Context) string {
+	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+		return p.Addr.String()
+	}
+	return "unknown"
+}
+
 // Id 返回单个 16 位固定长度 ID；服务启动 5 秒预热期内一律返回 -1。
-func (s *GRPCServer) Id(_ context.Context, _ *sdk.NextIDRequest) (*sdk.NextIDResponse, error) {
+func (s *GRPCServer) Id(ctx context.Context, _ *sdk.NextIDRequest) (*sdk.NextIDResponse, error) {
+	start := time.Now()
+	client := peerAddr(ctx)
 	if s.isWarmingUp() {
+		remaining := s.readyAt.Sub(s.nowFunc())
+		Logger.Debug("Id request during warmup, returning -1",
+			zap.String("peer", client),
+			zap.Duration("warmup_remaining", remaining),
+		)
 		return &sdk.NextIDResponse{Id: NotReadyID}, nil
 	}
 	id, err := s.gen.NextID()
 	if err != nil {
+		Logger.Error("Id generation failed",
+			zap.String("peer", client),
+			zap.Duration("cost", time.Since(start)),
+			zap.Error(err),
+		)
 		return nil, mapError(err)
 	}
+	Logger.Debug("Id generated",
+		zap.String("peer", client),
+		zap.Int64("id", id),
+		zap.Duration("cost", time.Since(start)),
+	)
 	return &sdk.NextIDResponse{Id: id}, nil
 }
 
 // Ids 批量返回 16 位固定长度 ID；服务启动 5 秒预热期内一律返回 [-1]。
-func (s *GRPCServer) Ids(_ context.Context, req *sdk.BatchNextIDRequest) (*sdk.BatchNextIDResponse, error) {
+func (s *GRPCServer) Ids(ctx context.Context, req *sdk.BatchNextIDRequest) (*sdk.BatchNextIDResponse, error) {
+	start := time.Now()
+	client := peerAddr(ctx)
 	if req == nil {
+		Logger.Warn("Ids request is nil", zap.String("peer", client))
 		return nil, status.Error(codes.InvalidArgument, "request is nil")
 	}
+	count := int(req.GetCount())
 	if s.isWarmingUp() {
+		remaining := s.readyAt.Sub(s.nowFunc())
+		Logger.Debug("Ids request during warmup, returning [-1]",
+			zap.String("peer", client),
+			zap.Int("count", count),
+			zap.Duration("warmup_remaining", remaining),
+		)
 		return &sdk.BatchNextIDResponse{Ids: []int64{NotReadyID}}, nil
 	}
-	ids, err := s.gen.NextIDs(int(req.GetCount()))
+	ids, err := s.gen.NextIDs(count)
 	if err != nil {
+		Logger.Error("Ids generation failed",
+			zap.String("peer", client),
+			zap.Int("count", count),
+			zap.Duration("cost", time.Since(start)),
+			zap.Error(err),
+		)
 		return nil, mapError(err)
 	}
+	Logger.Debug("Ids generated",
+		zap.String("peer", client),
+		zap.Int("count", len(ids)),
+		zap.Int64("first_id", ids[0]),
+		zap.Int64("last_id", ids[len(ids)-1]),
+		zap.Duration("cost", time.Since(start)),
+	)
 	return &sdk.BatchNextIDResponse{Ids: ids}, nil
 }
 
