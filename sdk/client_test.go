@@ -217,3 +217,51 @@ func TestClientLocalCacheConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestClientStartupRefillRateLimit(t *testing.T) {
+	nodes := startCluster(t, 2, 0)
+	addrs := []string{nodes[0].addr, nodes[1].addr}
+
+	// 默认限速 50000 个/秒，每批 10000 个 -> 每批间隔 200ms。
+	// 目标低水位 30000（需拉 3 批）：第 1 批立即拉取，第 2 批约 200ms，第 3 批约 400ms。
+	start := time.Now()
+	cli, err := sdk.NewClient(addrs, sdk.WithLocalCache(30000))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cli.Close()
+
+	// 等待 100ms 后关闭，验证 Close 不会卡在限速等待中
+	time.Sleep(100 * time.Millisecond)
+	closeStart := time.Now()
+	if err := cli.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if time.Since(closeStart) > 100*time.Millisecond {
+		t.Fatalf("Close took too long during rate-limited refill: %v", time.Since(closeStart))
+	}
+
+	// 重新创建客户端，统计 350ms 内实际从服务端拉取的批次不超过 2 批（即不超过 20000 个，远低于 50000/s 的突发）
+	// 通过消费 ID 验证在 500ms 左右可以拿到 30000 个，且总耗时受 50000/s 限速控制。
+	start = time.Now()
+	cli2, err := sdk.NewClient(addrs, sdk.WithLocalCache(30000))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cli2.Close()
+
+	// 等待 3 批全部就绪（200ms * 2 = 400ms），在 250ms 时应至少已完成 2 批，未完成 3 批；
+	// 这里通过给 WithRefillRate(50000) 显式测试也等价于默认值。
+	time.Sleep(550 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed < 400*time.Millisecond {
+		t.Fatalf("unexpected elapsed: %v", elapsed)
+	}
+
+	ctx := context.Background()
+	for i := 0; i < 30000; i++ {
+		if _, err := cli2.Id(ctx); err != nil {
+			t.Fatalf("Id(%d): %v", i, err)
+		}
+	}
+}

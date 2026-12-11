@@ -19,6 +19,7 @@ const (
 	defaultRPCTimeout    = time.Second
 	defaultMaxRetries    = 4
 	defaultCacheLowWater = 500000
+	defaultRefillRate    = 50000 // 默认后台补货速率：5 万个/秒
 	maxRPCBatchSize      = 10000
 	notReadyID           = int64(-1)
 )
@@ -36,6 +37,7 @@ type clientConfig struct {
 	maxRetries    int
 	enableCache   bool
 	cacheLowWater int
+	refillRate    int
 	dialOptions   []grpc.DialOption
 }
 
@@ -77,6 +79,15 @@ func WithoutLocalCache() Option {
 	}
 }
 
+// WithRefillRate 设置后台补货速率上限（单位：个/秒，默认 50000）。
+func WithRefillRate(idsPerSec int) Option {
+	return func(c *clientConfig) {
+		if idsPerSec > 0 {
+			c.refillRate = idsPerSec
+		}
+	}
+}
+
 // WithDialOptions 追加自定义 gRPC DialOption（如 TLS 凭证）。
 func WithDialOptions(opts ...grpc.DialOption) Option {
 	return func(c *clientConfig) {
@@ -110,6 +121,7 @@ func NewClient(addrs []string, opts ...Option) (*Client, error) {
 		maxRetries:    defaultMaxRetries,
 		enableCache:   true,
 		cacheLowWater: defaultCacheLowWater,
+		refillRate:    defaultRefillRate,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -197,10 +209,13 @@ func (c *Client) Id(ctx context.Context) (int64, error) {
 	default:
 	}
 
-	// 缓存为空：同步批量拉取并回填
-	if err := c.refillSync(ctx); err != nil {
+	// 缓存为空：同步拉取一批并回填，剩余部分交给后台限速补货
+	if _, err := c.refillBatch(ctx); err != nil {
 		// 批量拉取失败时降级为单次 RPC
 		return c.idRPC(ctx)
+	}
+	if len(c.cacheCh) < c.cfg.cacheLowWater {
+		c.triggerRefill()
 	}
 
 	select {
@@ -306,46 +321,70 @@ func (c *Client) triggerRefill() {
 
 func (c *Client) refillLoop(ctx context.Context) {
 	defer c.bgWg.Done()
+
+	var nextAllowed time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-c.refillCh:
-			if len(c.cacheCh) >= c.cfg.cacheLowWater {
-				continue
+			for len(c.cacheCh) < c.cfg.cacheLowWater {
+				if wait := time.Until(nextAllowed); wait > 0 {
+					timer := time.NewTimer(wait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+
+				if len(c.cacheCh) >= c.cfg.cacheLowWater {
+					break
+				}
+
+				start := time.Now()
+				n, err := c.refillBatch(ctx)
+				if err != nil {
+					break
+				}
+				if n > 0 && c.cfg.refillRate > 0 {
+					interval := time.Duration(int64(n) * int64(time.Second) / int64(c.cfg.refillRate))
+					nextAllowed = start.Add(interval)
+				}
 			}
-			_ = c.refillSync(ctx)
 		}
 	}
 }
 
-func (c *Client) refillSync(ctx context.Context) error {
+func (c *Client) refillBatch(ctx context.Context) (int, error) {
 	c.refillMu.Lock()
 	defer c.refillMu.Unlock()
 
-	for len(c.cacheCh) < c.cfg.cacheLowWater {
-		if err := ctx.Err(); err != nil {
-			if len(c.cacheCh) > 0 {
-				return nil
-			}
-			return err
+	if len(c.cacheCh) >= c.cfg.cacheLowWater {
+		return 0, nil
+	}
+	if err := ctx.Err(); err != nil {
+		if len(c.cacheCh) > 0 {
+			return 0, nil
 		}
+		return 0, err
+	}
 
-		ids, err := c.Ids(ctx, maxRPCBatchSize)
-		if err != nil {
-			if len(c.cacheCh) > 0 {
-				return nil
-			}
-			return err
+	ids, err := c.Ids(ctx, maxRPCBatchSize)
+	if err != nil {
+		if len(c.cacheCh) > 0 {
+			return 0, nil
 		}
-		for _, id := range ids {
-			select {
-			case c.cacheCh <- id:
-			default:
-				// 缓冲已满，直接返回
-				return nil
-			}
+		return 0, err
+	}
+	for _, id := range ids {
+		select {
+		case c.cacheCh <- id:
+		default:
+			// 缓冲已满，直接返回
+			return len(ids), nil
 		}
 	}
-	return nil
+	return len(ids), nil
 }
